@@ -1,0 +1,759 @@
+#include <ESP8266WiFi.h>
+#include <ESP8266WebServer.h>
+#include <EEPROM.h>
+
+#define HALL_SENSOR_PIN D3
+#define LED_PIN D4
+
+const char* ssid = "ARM_Wrestling";
+const char* password = "12345678";
+
+int counter = 0;
+bool lastState = HIGH;
+unsigned long lastMoveTime = 0;
+const unsigned long moveCooldown = 500;  // Защита от ложных срабатываний
+
+const int EEPROM_SIZE = 4;
+const int COUNTER_ADDR = 0;
+
+ESP8266WebServer server(80);
+
+void saveCounter() {
+  EEPROM.put(COUNTER_ADDR, counter);
+  EEPROM.commit();
+}
+
+void loadCounter() {
+  EEPROM.get(COUNTER_ADDR, counter);
+  if (counter < 0 || counter > 100000) {
+    counter = 0;
+    saveCounter();
+  }
+}
+
+void checkSensor() {
+  int currentState = digitalRead(HALL_SENSOR_PIN);
+  
+  // Срабатывает когда магнит проходит мимо датчика
+  if (currentState == LOW && lastState == HIGH) {
+    if (millis() - lastMoveTime > moveCooldown) {
+      counter++;
+      lastMoveTime = millis();
+      saveCounter();
+      
+      // LED мигает при каждом движении
+      digitalWrite(LED_PIN, LOW);
+      delay(50);
+      digitalWrite(LED_PIN, HIGH);
+    }
+  }
+  
+  lastState = currentState;
+}
+
+void handleRoot() {
+  String html = R"rawliteral(
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Счетчик армрестлинга</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            background: linear-gradient(135deg, #1a1e2c 0%, #2d3748 100%);
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+        }
+        
+        .container {
+            max-width: 500px;
+            width: 100%;
+            background: rgba(255, 255, 255, 0.95);
+            border-radius: 30px;
+            padding: 30px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            text-align: center;
+        }
+        
+        h1 {
+            color: #1a1e2c;
+            margin-bottom: 10px;
+            font-size: 1.8em;
+        }
+        
+        .subtitle {
+            color: #666;
+            margin-bottom: 30px;
+            font-size: 0.9em;
+        }
+        
+        .counter-box {
+            background: linear-gradient(135deg, #f44336 0%, #d32f2f 100%);
+            border-radius: 30px;
+            padding: 40px;
+            margin-bottom: 30px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+        }
+        
+        .counter-label {
+            color: rgba(255, 255, 255, 0.9);
+            font-size: 1.2em;
+            margin-bottom: 15px;
+        }
+        
+        .counter-value {
+            color: white;
+            font-size: 5em;
+            font-weight: bold;
+            font-family: 'Courier New', monospace;
+            letter-spacing: 5px;
+            text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.3);
+        }
+        
+        .buttons {
+            display: flex;
+            gap: 15px;
+            margin-bottom: 30px;
+        }
+        
+        .btn {
+            flex: 1;
+            padding: 15px 20px;
+            border: none;
+            border-radius: 15px;
+            font-size: 1.1em;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.2);
+        }
+        
+        .btn-reset {
+            background: linear-gradient(135deg, #ff9800, #f57c00);
+            color: white;
+        }
+        
+        .btn-reset:hover {
+            transform: scale(1.05);
+        }
+        
+        .btn-refresh {
+            background: linear-gradient(135deg, #4CAF50, #45a049);
+            color: white;
+        }
+        
+        .btn-refresh:hover {
+            transform: scale(1.05);
+        }
+        
+        .info {
+            background: #f5f5f5;
+            border-radius: 15px;
+            padding: 15px;
+            text-align: left;
+        }
+        
+        .info-item {
+            padding: 8px 0;
+            color: #555;
+            font-size: 0.9em;
+            border-bottom: 1px solid #ddd;
+        }
+        
+        .info-item:last-child {
+            border-bottom: none;
+        }
+        
+        .info-label {
+            font-weight: bold;
+            color: #333;
+            display: inline-block;
+            width: 100px;
+        }
+        
+        .info-value {
+            color: #f44336;
+            font-weight: bold;
+        }
+        
+        .footer {
+            margin-top: 20px;
+            color: #999;
+            font-size: 0.8em;
+        }
+        
+        @keyframes pulse {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.05); }
+            100% { transform: scale(1); }
+        }
+        
+        .pulse {
+            animation: pulse 0.5s ease;
+        }
+        
+        .status {
+            margin-top: 15px;
+            padding: 10px;
+            border-radius: 10px;
+            font-size: 0.9em;
+            display: none;
+        }
+        
+        .status.success {
+            background: #d4edda;
+            color: #155724;
+            display: block;
+        }
+        
+        .status.error {
+            background: #f8d7da;
+            color: #721c24;
+            display: block;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>💪 СЧЕТЧИК АРМРЕСТЛИНГА</h1>
+        <div class="subtitle">ESP-01 + Датчик Холла</div>
+        
+        <div class="counter-box">
+            <div class="counter-label">ПОЛОЖЕНИЙ РУКИ</div>
+            <div class="counter-value" id="counterValue">0</div>
+        </div>
+        
+        <div class="buttons">
+            <button class="btn btn-reset" onclick="resetCounter()">🔄 СБРОСИТЬ</button>
+            <button class="btn btn-refresh" onclick="refreshCounter()">🔄 ОБНОВИТЬ</button>
+        </div>
+        
+        <div class="info">
+            <div class="info-item">
+                <span class="info-label">Статус:</span>
+                <span class="info-value" id="sensorStatus">🟢 Ожидание</span>
+            </div>
+            <div class="info-item">
+                <span class="info-label">IP адрес:</span>
+                <span class="info-value" id="espIP">---</span>
+            </div>
+        </div>
+        
+        <div id="statusMsg" class="status"></div>
+        
+        <div class="footer">
+            Датчик считает каждое движение руки<br>
+            Данные сохраняются в памяти ESP-01
+        </div>
+    </div>
+    
+    <script>
+        async function refreshCounter() {
+            try {
+                const response = await fetch('/getCounter');
+                const data = await response.json();
+                
+                const counterElement = document.getElementById('counterValue');
+                const oldValue = parseInt(counterElement.textContent);
+                const newValue = data.counter;
+                
+                if (newValue !== oldValue) {
+                    counterElement.classList.add('pulse');
+                    setTimeout(() => counterElement.classList.remove('pulse'), 500);
+                }
+                
+                counterElement.textContent = newValue;
+                document.getElementById('sensorStatus').innerHTML = data.sensorState;
+                
+            } catch (error) {
+                document.getElementById('sensorStatus').innerHTML = '🔴 Ошибка';
+                showStatus('❌ Ошибка соединения', 'error');
+            }
+        }
+        
+        async function resetCounter() {
+            if (confirm('⚠️ Сбросить счетчик положений?')) {
+                try {
+                    const response = await fetch('/reset');
+                    const data = await response.json();
+                    
+                    if (data.success) {
+                        document.getElementById('counterValue').textContent = '0';
+                        showStatus('✅ Счетчик сброшен!', 'success');
+                        refreshCounter();
+                    }
+                } catch (error) {
+                    showStatus('❌ Ошибка сброса', 'error');
+                }
+            }
+        }
+        
+        function showStatus(message, type) {
+            const statusDiv = document.getElementById('statusMsg');
+            statusDiv.textContent = message;
+            statusDiv.className = 'status ' + type;
+            
+            setTimeout(() => {
+                statusDiv.className = 'status';
+            }, 3000);
+        }
+        
+        async function getESPIP() {
+            try {
+                const response = await fetch('/getIP');
+                const data = await response.json();
+                document.getElementById('espIP').textContent = data.ip;
+            } catch (error) {
+                document.getElementById('espIP').textContent = 'unknown';
+            }
+        }
+        
+        setInterval(refreshCounter, 500);
+        getESPIP();
+        refreshCounter();
+    </script>
+</body>
+</html>
+)rawliteral";
+
+  server.send(200, "text/html", html);
+}
+
+void handleGetCounter() {
+  int sensorReading = digitalRead(HALL_SENSOR_PIN);
+  String sensorStateText = (sensorReading == LOW) ? "💪 ДВИЖЕНИЕ!" : "🟢 Ожидание";
+  
+  String json = "{";
+  json += "\"counter\":" + String(counter) + ",";
+  json += "\"sensorState\":\"" + sensorStateText + "\"";
+  json += "}";
+  server.send(200, "application/json", json);
+}
+
+void handleReset() {
+  counter = 0;
+  saveCounter();
+  String json = "{\"success\":true,\"counter\":0}";
+  server.send(200, "application/json", json);
+}
+
+void handleGetIP() {
+  String json = "{\"ip\":\"" + WiFi.softAPIP().toString() + "\"}";
+  server.send(200, "application/json", json);
+}
+
+void setup() {
+  pinMode(HALL_SENSOR_PIN, INPUT_PULLUP);
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, HIGH);
+  
+  EEPROM.begin(EEPROM_SIZE);
+  loadCounter();
+  
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(ssid, password);
+  
+  server.on("/", handleRoot);
+  server.on("/getCounter", handleGetCounter);
+  server.on("/reset", handleReset);
+  server.on("/getIP", handleGetIP);
+  server.begin();
+  
+  lastState = digitalRead(HALL_SENSOR_PIN);
+}
+
+void loop() {
+  server.handleClient();
+  checkSensor();
+  delay(10);
+}#include <ESP8266WiFi.h>
+#include <ESP8266WebServer.h>
+#include <EEPROM.h>
+
+#define HALL_SENSOR_PIN D3
+#define LED_PIN D4
+
+const char* ssid = "ARM_Wrestling";
+const char* password = "12345678";
+
+int counter = 0;
+bool lastState = HIGH;
+unsigned long lastMoveTime = 0;
+const unsigned long moveCooldown = 500;  // Защита от ложных срабатываний
+
+const int EEPROM_SIZE = 4;
+const int COUNTER_ADDR = 0;
+
+ESP8266WebServer server(80);
+
+void saveCounter() {
+  EEPROM.put(COUNTER_ADDR, counter);
+  EEPROM.commit();
+}
+
+void loadCounter() {
+  EEPROM.get(COUNTER_ADDR, counter);
+  if (counter < 0 || counter > 100000) {
+    counter = 0;
+    saveCounter();
+  }
+}
+
+void checkSensor() {
+  int currentState = digitalRead(HALL_SENSOR_PIN);
+  
+  // Срабатывает когда магнит проходит мимо датчика
+  if (currentState == LOW && lastState == HIGH) {
+    if (millis() - lastMoveTime > moveCooldown) {
+      counter++;
+      lastMoveTime = millis();
+      saveCounter();
+      
+      // LED мигает при каждом движении
+      digitalWrite(LED_PIN, LOW);
+      delay(50);
+      digitalWrite(LED_PIN, HIGH);
+    }
+  }
+  
+  lastState = currentState;
+}
+
+void handleRoot() {
+  String html = R"rawliteral(
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Счетчик армрестлинга</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            background: linear-gradient(135deg, #1a1e2c 0%, #2d3748 100%);
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+        }
+        
+        .container {
+            max-width: 500px;
+            width: 100%;
+            background: rgba(255, 255, 255, 0.95);
+            border-radius: 30px;
+            padding: 30px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            text-align: center;
+        }
+        
+        h1 {
+            color: #1a1e2c;
+            margin-bottom: 10px;
+            font-size: 1.8em;
+        }
+        
+        .subtitle {
+            color: #666;
+            margin-bottom: 30px;
+            font-size: 0.9em;
+        }
+        
+        .counter-box {
+            background: linear-gradient(135deg, #f44336 0%, #d32f2f 100%);
+            border-radius: 30px;
+            padding: 40px;
+            margin-bottom: 30px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+        }
+        
+        .counter-label {
+            color: rgba(255, 255, 255, 0.9);
+            font-size: 1.2em;
+            margin-bottom: 15px;
+        }
+        
+        .counter-value {
+            color: white;
+            font-size: 5em;
+            font-weight: bold;
+            font-family: 'Courier New', monospace;
+            letter-spacing: 5px;
+            text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.3);
+        }
+        
+        .buttons {
+            display: flex;
+            gap: 15px;
+            margin-bottom: 30px;
+        }
+        
+        .btn {
+            flex: 1;
+            padding: 15px 20px;
+            border: none;
+            border-radius: 15px;
+            font-size: 1.1em;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.2);
+        }
+        
+        .btn-reset {
+            background: linear-gradient(135deg, #ff9800, #f57c00);
+            color: white;
+        }
+        
+        .btn-reset:hover {
+            transform: scale(1.05);
+        }
+        
+        .btn-refresh {
+            background: linear-gradient(135deg, #4CAF50, #45a049);
+            color: white;
+        }
+        
+        .btn-refresh:hover {
+            transform: scale(1.05);
+        }
+        
+        .info {
+            background: #f5f5f5;
+            border-radius: 15px;
+            padding: 15px;
+            text-align: left;
+        }
+        
+        .info-item {
+            padding: 8px 0;
+            color: #555;
+            font-size: 0.9em;
+            border-bottom: 1px solid #ddd;
+        }
+        
+        .info-item:last-child {
+            border-bottom: none;
+        }
+        
+        .info-label {
+            font-weight: bold;
+            color: #333;
+            display: inline-block;
+            width: 100px;
+        }
+        
+        .info-value {
+            color: #f44336;
+            font-weight: bold;
+        }
+        
+        .footer {
+            margin-top: 20px;
+            color: #999;
+            font-size: 0.8em;
+        }
+        
+        @keyframes pulse {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.05); }
+            100% { transform: scale(1); }
+        }
+        
+        .pulse {
+            animation: pulse 0.5s ease;
+        }
+        
+        .status {
+            margin-top: 15px;
+            padding: 10px;
+            border-radius: 10px;
+            font-size: 0.9em;
+            display: none;
+        }
+        
+        .status.success {
+            background: #d4edda;
+            color: #155724;
+            display: block;
+        }
+        
+        .status.error {
+            background: #f8d7da;
+            color: #721c24;
+            display: block;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>💪 СЧЕТЧИК АРМРЕСТЛИНГА</h1>
+        <div class="subtitle">ESP-01 + Датчик Холла</div>
+        
+        <div class="counter-box">
+            <div class="counter-label">ПОЛОЖЕНИЙ РУКИ</div>
+            <div class="counter-value" id="counterValue">0</div>
+        </div>
+        
+        <div class="buttons">
+            <button class="btn btn-reset" onclick="resetCounter()">🔄 СБРОСИТЬ</button>
+            <button class="btn btn-refresh" onclick="refreshCounter()">🔄 ОБНОВИТЬ</button>
+        </div>
+        
+        <div class="info">
+            <div class="info-item">
+                <span class="info-label">Статус:</span>
+                <span class="info-value" id="sensorStatus">🟢 Ожидание</span>
+            </div>
+            <div class="info-item">
+                <span class="info-label">IP адрес:</span>
+                <span class="info-value" id="espIP">---</span>
+            </div>
+        </div>
+        
+        <div id="statusMsg" class="status"></div>
+        
+        <div class="footer">
+            Датчик считает каждое движение руки<br>
+            Данные сохраняются в памяти ESP-01
+        </div>
+    </div>
+    
+    <script>
+        async function refreshCounter() {
+            try {
+                const response = await fetch('/getCounter');
+                const data = await response.json();
+                
+                const counterElement = document.getElementById('counterValue');
+                const oldValue = parseInt(counterElement.textContent);
+                const newValue = data.counter;
+                
+                if (newValue !== oldValue) {
+                    counterElement.classList.add('pulse');
+                    setTimeout(() => counterElement.classList.remove('pulse'), 500);
+                }
+                
+                counterElement.textContent = newValue;
+                document.getElementById('sensorStatus').innerHTML = data.sensorState;
+                
+            } catch (error) {
+                document.getElementById('sensorStatus').innerHTML = '🔴 Ошибка';
+                showStatus('❌ Ошибка соединения', 'error');
+            }
+        }
+        
+        async function resetCounter() {
+            if (confirm('⚠️ Сбросить счетчик положений?')) {
+                try {
+                    const response = await fetch('/reset');
+                    const data = await response.json();
+                    
+                    if (data.success) {
+                        document.getElementById('counterValue').textContent = '0';
+                        showStatus('✅ Счетчик сброшен!', 'success');
+                        refreshCounter();
+                    }
+                } catch (error) {
+                    showStatus('❌ Ошибка сброса', 'error');
+                }
+            }
+        }
+        
+        function showStatus(message, type) {
+            const statusDiv = document.getElementById('statusMsg');
+            statusDiv.textContent = message;
+            statusDiv.className = 'status ' + type;
+            
+            setTimeout(() => {
+                statusDiv.className = 'status';
+            }, 3000);
+        }
+        
+        async function getESPIP() {
+            try {
+                const response = await fetch('/getIP');
+                const data = await response.json();
+                document.getElementById('espIP').textContent = data.ip;
+            } catch (error) {
+                document.getElementById('espIP').textContent = 'unknown';
+            }
+        }
+        
+        setInterval(refreshCounter, 500);
+        getESPIP();
+        refreshCounter();
+    </script>
+</body>
+</html>
+)rawliteral";
+
+  server.send(200, "text/html", html);
+}
+
+void handleGetCounter() {
+  int sensorReading = digitalRead(HALL_SENSOR_PIN);
+  String sensorStateText = (sensorReading == LOW) ? "💪 ДВИЖЕНИЕ!" : "🟢 Ожидание";
+  
+  String json = "{";
+  json += "\"counter\":" + String(counter) + ",";
+  json += "\"sensorState\":\"" + sensorStateText + "\"";
+  json += "}";
+  server.send(200, "application/json", json);
+}
+
+void handleReset() {
+  counter = 0;
+  saveCounter();
+  String json = "{\"success\":true,\"counter\":0}";
+  server.send(200, "application/json", json);
+}
+
+void handleGetIP() {
+  String json = "{\"ip\":\"" + WiFi.softAPIP().toString() + "\"}";
+  server.send(200, "application/json", json);
+}
+
+void setup() {
+  pinMode(HALL_SENSOR_PIN, INPUT_PULLUP);
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, HIGH);
+  
+  EEPROM.begin(EEPROM_SIZE);
+  loadCounter();
+  
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(ssid, password);
+  
+  server.on("/", handleRoot);
+  server.on("/getCounter", handleGetCounter);
+  server.on("/reset", handleReset);
+  server.on("/getIP", handleGetIP);
+  server.begin();
+  
+  lastState = digitalRead(HALL_SENSOR_PIN);
+}
+
+void loop() {
+  server.handleClient();
+  checkSensor();
+  delay(10);
+}
